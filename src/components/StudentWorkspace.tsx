@@ -25,6 +25,7 @@ import {
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import { db, handleFirestoreError, OperationType } from '../firebase';
+import { loadLocalDb, saveLocalDb } from '../localClassroomStore';
 import type {
   Enrollment,
   LessonSession,
@@ -33,12 +34,19 @@ import type {
 import { TopicVideoPlayer } from './TopicVideoPlayer';
 
 interface StudentWorkspaceProps {
-  user: User;
+  user: User | null;
+  isLocalMode?: boolean;
 }
 
 type StudentTab = 'video' | 'etkinlik' | 'test';
 
-export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({ user }) => {
+export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({
+  user,
+  isLocalMode = false,
+}) => {
+  const useLocal = isLocalMode || !user;
+  const effectiveUid = user?.uid || 'local_student';
+
   const [loading, setLoading] = useState(true);
   const [enrollments, setEnrollments] = useState<Enrollment[]>([]);
   const [selectedClassId, setSelectedClassId] = useState<string>('');
@@ -50,9 +58,9 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({ user }) => {
 
   // Join class form
   const [joinCodeInput, setJoinCodeInput] = useState('');
-  const [schoolNoInput, setSchoolNoInput] = useState('');
+  const [schoolNoInput, setSchoolNoInput] = useState('1042');
   const [studentNameInput, setStudentNameInput] = useState(
-    user.displayName || 'Öğrenci'
+    user?.displayName || 'Zeynep Kaya'
   );
   const [joining, setJoining] = useState(false);
 
@@ -75,10 +83,32 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({ user }) => {
     let cancelled = false;
     async function loadEnrollments() {
       setLoading(true);
+      if (useLocal) {
+        const local = loadLocalDb();
+        if (cancelled) return;
+        const autoEnrollments: Enrollment[] = local.classrooms.map((c) => ({
+          id: `${c.id}_${effectiveUid}`,
+          classId: c.id,
+          joinCode: c.joinCode,
+          studentUid: effectiveUid,
+          studentName: studentNameInput || 'Zeynep Kaya',
+          schoolNumber: schoolNoInput || '1042',
+          className: c.className,
+          subject: c.subject,
+          teacherUid: c.teacherUid,
+        }));
+        setEnrollments(autoEnrollments);
+        if (autoEnrollments.length > 0 && !selectedClassId) {
+          setSelectedClassId(autoEnrollments[0].classId);
+        }
+        setLoading(false);
+        return;
+      }
+
       try {
         const q = query(
           collection(db, 'enrollments'),
-          where('studentUid', '==', user.uid),
+          where('studentUid', '==', effectiveUid),
           limit(20)
         );
         const snap = await getDocs(q);
@@ -113,7 +143,7 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({ user }) => {
     return () => {
       cancelled = true;
     };
-  }, [user.uid, selectedClassId]);
+  }, [effectiveUid, selectedClassId, useLocal, studentNameInput, schoolNoInput]);
 
   const activeEnrollment =
     enrollments.find((e) => e.classId === selectedClassId) || null;
@@ -124,7 +154,21 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({ user }) => {
   useEffect(() => {
     if (!selectedClassId) return;
     let cancelled = false;
+
     async function loadLessons() {
+      if (useLocal) {
+        const local = loadLocalDb();
+        if (cancelled) return;
+        const list = local.lessonsByClass[selectedClassId] || [];
+        setLessons(list);
+        if (list.length > 0) {
+          setActiveLessonId((prev) =>
+            list.some((l) => l.id === prev) ? prev : list[0].id
+          );
+        }
+        return;
+      }
+
       try {
         const q = query(
           collection(db, 'classrooms', selectedClassId, 'lessons'),
@@ -181,14 +225,41 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({ user }) => {
     return () => {
       cancelled = true;
     };
-  }, [selectedClassId]);
+  }, [selectedClassId, useLocal]);
 
-  // Load or initialize student submission for active lesson
+  // Load submission for active lesson
   useEffect(() => {
     if (!selectedClassId || !activeLesson) return;
     let cancelled = false;
+
     async function loadSubmission() {
-      const subId = `${activeLesson!.id}_${user.uid}`;
+      const subId = `${activeLesson!.id}_${effectiveUid}`;
+
+      if (useLocal) {
+        const local = loadLocalDb();
+        if (cancelled) return;
+        const found = (local.submissionsByClass[selectedClassId] || []).find(
+          (s) => s.id === subId
+        );
+        if (found) {
+          setSubmission(found);
+          setWorksheetDraft(
+            activeLesson!.worksheetTasks.map((_t, i) => found.worksheetAnswers[i] || '')
+          );
+          const quizMap: Record<number, number> = {};
+          found.quizAnswers.forEach((ans, idx) => {
+            if (ans >= 0) quizMap[idx] = ans;
+          });
+          setQuizDraft(quizMap);
+        } else {
+          setSubmission(null);
+          setWorksheetDraft(activeLesson!.worksheetTasks.map(() => ''));
+          setQuizDraft({});
+        }
+        setAiFeedback(null);
+        return;
+      }
+
       try {
         const snap = await getDoc(
           doc(db, 'classrooms', selectedClassId, 'submissions', subId)
@@ -200,7 +271,7 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({ user }) => {
             id: snap.id,
             classId: selectedClassId,
             lessonId: activeLesson!.id,
-            studentUid: user.uid,
+            studentUid: effectiveUid,
             studentName: String(x.studentName || ''),
             schoolNumber: String(x.schoolNumber || ''),
             teacherUid: String(x.teacherUid || ''),
@@ -245,7 +316,7 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({ user }) => {
     return () => {
       cancelled = true;
     };
-  }, [selectedClassId, activeLesson, user.uid]);
+  }, [selectedClassId, activeLesson, effectiveUid, useLocal]);
 
   const handleJoinClass = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -260,6 +331,35 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({ user }) => {
     }
 
     setJoining(true);
+
+    if (useLocal) {
+      const local = loadLocalDb();
+      const cls = local.classrooms.find((c) => c.joinCode === code);
+      if (!cls) {
+        setErrorNotice(`"${code}" koduna ait yerel sınıf bulunamadı.`);
+        setJoining(false);
+        return;
+      }
+      const enrollmentId = `${cls.id}_${effectiveUid}`;
+      const newEnrollment: Enrollment = {
+        id: enrollmentId,
+        classId: cls.id,
+        joinCode: code,
+        studentUid: effectiveUid,
+        studentName: sName,
+        schoolNumber: schoolNo,
+        className: cls.className,
+        subject: cls.subject,
+        teacherUid: cls.teacherUid,
+      };
+      setEnrollments((prev) => [newEnrollment, ...prev.filter((en) => en.id !== enrollmentId)]);
+      setSelectedClassId(cls.id);
+      setJoinCodeInput('');
+      setStatusNotice(`${cls.className} sınıfına başarıyla katıldınız.`);
+      setJoining(false);
+      return;
+    }
+
     try {
       const codeSnap = await getDoc(doc(db, 'classCodes', code));
       if (!codeSnap.exists()) {
@@ -272,12 +372,12 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({ user }) => {
 
       const codeData = codeSnap.data();
       const classId = String(codeData.classId);
-      const enrollmentId = `${classId}_${user.uid}`;
+      const enrollmentId = `${classId}_${effectiveUid}`;
 
       const enrollmentPayload = {
         classId,
         joinCode: code,
-        studentUid: user.uid,
+        studentUid: effectiveUid,
         studentName: sName,
         schoolNumber: schoolNo,
         className: String(codeData.className || ''),
@@ -292,7 +392,7 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({ user }) => {
         id: enrollmentId,
         classId,
         joinCode: code,
-        studentUid: user.uid,
+        studentUid: effectiveUid,
         studentName: sName,
         schoolNumber: schoolNo,
         className: enrollmentPayload.className,
@@ -301,7 +401,7 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({ user }) => {
       };
       setEnrollments((prev) => [
         newEnrollment,
-        ...prev.filter((e) => e.id !== enrollmentId),
+        ...prev.filter((item) => item.id !== enrollmentId),
       ]);
       setSelectedClassId(classId);
       setJoinCodeInput('');
@@ -315,30 +415,22 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({ user }) => {
 
   const handleSaveWorksheet = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeClassOrNull() || !activeLesson || !activeEnrollment) return;
+    if (!selectedClassId || !activeLesson || !activeEnrollment) return;
     setSavingWorksheet(true);
     setErrorNotice('');
     setStatusNotice('');
-    const subId = `${activeLesson.id}_${user.uid}`;
+    const subId = `${activeLesson.id}_${effectiveUid}`;
     const cleanedAnswers = activeLesson.worksheetTasks.map((_t, idx) =>
       String(worksheetDraft[idx] || '').slice(0, 500)
     );
 
-    try {
-      if (submission) {
-        await updateDoc(
-          doc(db, 'classrooms', selectedClassId, 'submissions', subId),
-          {
-            worksheetAnswers: cleanedAnswers,
-            worksheetCompleted: true,
-            updatedAt: serverTimestamp(),
-          }
-        );
-      } else {
-        await setDoc(doc(db, 'classrooms', selectedClassId, 'submissions', subId), {
+    const updatedSub: StudentSubmission = submission
+      ? { ...submission, worksheetAnswers: cleanedAnswers, worksheetCompleted: true }
+      : {
+          id: subId,
           classId: selectedClassId,
           lessonId: activeLesson.id,
-          studentUid: user.uid,
+          studentUid: effectiveUid,
           studentName: activeEnrollment.studentName,
           schoolNumber: activeEnrollment.schoolNumber,
           teacherUid: activeLesson.teacherUid,
@@ -349,47 +441,85 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({ user }) => {
           quizTotal: activeLesson.quizQuestions.length,
           quizCompleted: false,
           eokulGradeSynced: false,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
+        };
 
-      setSubmission((prev) =>
-        prev
-          ? { ...prev, worksheetAnswers: cleanedAnswers, worksheetCompleted: true }
-          : {
-              id: subId,
-              classId: selectedClassId,
-              lessonId: activeLesson.id,
-              studentUid: user.uid,
-              studentName: activeEnrollment.studentName,
-              schoolNumber: activeEnrollment.schoolNumber,
-              teacherUid: activeLesson.teacherUid,
+    try {
+      if (useLocal) {
+        const local = loadLocalDb();
+        const existingList = local.submissionsByClass[selectedClassId] || [];
+        local.submissionsByClass[selectedClassId] = [
+          updatedSub,
+          ...existingList.filter((s) => s.id !== subId),
+        ];
+        local.rosterByClass[selectedClassId] = (local.rosterByClass[selectedClassId] || []).map(
+          (r) =>
+            r.schoolNumber === activeEnrollment.schoolNumber
+              ? { ...r, lastWorksheetDone: true }
+              : r
+        );
+        saveLocalDb(local);
+        setSubmission(updatedSub);
+      } else {
+        if (submission) {
+          await updateDoc(
+            doc(db, 'classrooms', selectedClassId, 'submissions', subId),
+            {
               worksheetAnswers: cleanedAnswers,
               worksheetCompleted: true,
-              quizAnswers: [],
-              quizScore: 0,
-              quizTotal: activeLesson.quizQuestions.length,
-              quizCompleted: false,
-              eokulGradeSynced: false,
+              updatedAt: serverTimestamp(),
             }
-      );
+          );
+        } else {
+          await setDoc(doc(db, 'classrooms', selectedClassId, 'submissions', subId), {
+            classId: selectedClassId,
+            lessonId: activeLesson.id,
+            studentUid: effectiveUid,
+            studentName: activeEnrollment.studentName,
+            schoolNumber: activeEnrollment.schoolNumber,
+            teacherUid: activeLesson.teacherUid,
+            worksheetAnswers: cleanedAnswers,
+            worksheetCompleted: true,
+            quizAnswers: [],
+            quizScore: 0,
+            quizTotal: activeLesson.quizQuestions.length,
+            quizCompleted: false,
+            eokulGradeSynced: false,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        setSubmission(updatedSub);
+      }
 
-      // Call AI evaluator for instant constructive student feedback
-      const evalRes = await fetch('/api/lesson/evaluate-worksheet', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          topicTitle: activeLesson.title,
-          tasks: activeLesson.worksheetTasks,
-          studentAnswers: cleanedAnswers,
-        }),
-      });
-      if (evalRes.ok) {
-        const feedbackData = await evalRes.json();
+      // Call AI evaluator if server is running, otherwise local completion score
+      try {
+        const evalRes = await fetch('/api/lesson/evaluate-worksheet', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            topicTitle: activeLesson.title,
+            tasks: activeLesson.worksheetTasks,
+            studentAnswers: cleanedAnswers,
+          }),
+        });
+        if (evalRes.ok) {
+          const feedbackData = await evalRes.json();
+          setAiFeedback({
+            score: Number(feedbackData.score || 85),
+            feedback: String(feedbackData.feedback || 'Çalışmanız öğretmen paneline iletildi.'),
+          });
+        } else {
+          throw new Error('offline');
+        }
+      } catch {
+        const answeredCount = cleanedAnswers.filter((a) => a.trim().length > 5).length;
+        const localScore = Math.min(
+          100,
+          Math.max(60, Math.round((answeredCount / Math.max(activeLesson.worksheetTasks.length, 1)) * 100))
+        );
         setAiFeedback({
-          score: Number(feedbackData.score || 85),
-          feedback: String(feedbackData.feedback || 'Çalışmanız öğretmen paneline iletildi.'),
+          score: localScore,
+          feedback: 'Yanıtlarınız başarıyla kaydedildi ve öğretmen paneline iletildi.',
         });
       }
 
@@ -421,9 +551,54 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({ user }) => {
       if (answersArray[idx] === q.correctIndex) correctCount += 1;
     });
     const score = total > 0 ? Math.round((correctCount / total) * 100) : 0;
-    const subId = `${activeLesson.id}_${user.uid}`;
+    const subId = `${activeLesson.id}_${effectiveUid}`;
+
+    const updatedSub: StudentSubmission = submission
+      ? {
+          ...submission,
+          quizAnswers: answersArray,
+          quizScore: score,
+          quizTotal: total,
+          quizCompleted: true,
+        }
+      : {
+          id: subId,
+          classId: selectedClassId,
+          lessonId: activeLesson.id,
+          studentUid: effectiveUid,
+          studentName: activeEnrollment.studentName,
+          schoolNumber: activeEnrollment.schoolNumber,
+          teacherUid: activeLesson.teacherUid,
+          worksheetAnswers: [],
+          worksheetCompleted: false,
+          quizAnswers: answersArray,
+          quizScore: score,
+          quizTotal: total,
+          quizCompleted: true,
+          eokulGradeSynced: false,
+        };
 
     try {
+      if (useLocal) {
+        const local = loadLocalDb();
+        const existingList = local.submissionsByClass[selectedClassId] || [];
+        local.submissionsByClass[selectedClassId] = [
+          updatedSub,
+          ...existingList.filter((s) => s.id !== subId),
+        ];
+        local.rosterByClass[selectedClassId] = (local.rosterByClass[selectedClassId] || []).map(
+          (r) =>
+            r.schoolNumber === activeEnrollment.schoolNumber
+              ? { ...r, lastQuizScore: score }
+              : r
+        );
+        saveLocalDb(local);
+        setSubmission(updatedSub);
+        setStatusNotice(`Değerlendirme testi tamamlandı. Puanınız: ${score} / 100`);
+        setSavingQuiz(false);
+        return;
+      }
+
       if (submission) {
         await updateDoc(
           doc(db, 'classrooms', selectedClassId, 'submissions', subId),
@@ -439,7 +614,7 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({ user }) => {
         await setDoc(doc(db, 'classrooms', selectedClassId, 'submissions', subId), {
           classId: selectedClassId,
           lessonId: activeLesson.id,
-          studentUid: user.uid,
+          studentUid: effectiveUid,
           studentName: activeEnrollment.studentName,
           schoolNumber: activeEnrollment.schoolNumber,
           teacherUid: activeLesson.teacherUid,
@@ -455,33 +630,7 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({ user }) => {
         });
       }
 
-      setSubmission((prev) =>
-        prev
-          ? {
-              ...prev,
-              quizAnswers: answersArray,
-              quizScore: score,
-              quizTotal: total,
-              quizCompleted: true,
-            }
-          : {
-              id: subId,
-              classId: selectedClassId,
-              lessonId: activeLesson.id,
-              studentUid: user.uid,
-              studentName: activeEnrollment.studentName,
-              schoolNumber: activeEnrollment.schoolNumber,
-              teacherUid: activeLesson.teacherUid,
-              worksheetAnswers: [],
-              worksheetCompleted: false,
-              quizAnswers: answersArray,
-              quizScore: score,
-              quizTotal: total,
-              quizCompleted: true,
-              eokulGradeSynced: false,
-            }
-      );
-
+      setSubmission(updatedSub);
       setStatusNotice(`Değerlendirme testi tamamlandı. Puanınız: ${score} / 100`);
     } catch (err) {
       handleFirestoreError(
@@ -493,10 +642,6 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({ user }) => {
       setSavingQuiz(false);
     }
   };
-
-  function activeClassOrNull() {
-    return selectedClassId ? selectedClassId : null;
-  }
 
   if (loading) {
     return (
@@ -633,7 +778,6 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({ user }) => {
                 </h3>
               </div>
 
-              {/* Segmented Workspace Tabs */}
               <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
                 <button
                   type="button"
@@ -686,7 +830,6 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({ user }) => {
             </div>
           </section>
 
-          {/* Student Tab 1: Video */}
           {activeTab === 'video' && (
             <TopicVideoPlayer
               videoTitle={activeLesson.videoTitle}
@@ -698,7 +841,6 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({ user }) => {
             />
           )}
 
-          {/* Student Tab 2: Activity Worksheet */}
           {activeTab === 'etkinlik' && (
             <form
               onSubmit={handleSaveWorksheet}
@@ -794,7 +936,6 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({ user }) => {
             </form>
           )}
 
-          {/* Student Tab 3: End-of-Lesson Quiz */}
           {activeTab === 'test' && (
             <form
               onSubmit={handleSubmitQuiz}

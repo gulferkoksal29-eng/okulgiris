@@ -47,7 +47,14 @@ import {
   type StudentSubmission,
 } from '../types';
 import { CURRICULUM_PRESETS, STARTER_STUDENTS } from '../data/curriculumSeed';
+import {
+  buildOfflineLessonPackage,
+  loadLocalDb,
+  saveLocalDb,
+} from '../localClassroomStore';
 import { TopicVideoPlayer } from './TopicVideoPlayer';
+import heroDeskImg from '../assets/images/hero_classroom_desk_1796804701596.jpg';
+import worksheetBannerImg from '../assets/images/worksheet_banner_1796804704349.jpg';
 
 type TeacherTab =
   | 'kazanimlar'
@@ -58,7 +65,8 @@ type TeacherTab =
   | 'eokul';
 
 interface TeacherWorkspaceProps {
-  user: User;
+  user: User | null;
+  isLocalMode?: boolean;
   activeTabOverride?: TeacherTab;
   onSyncTab?: (tab: TeacherTab) => void;
 }
@@ -74,9 +82,13 @@ function todayIso(): string {
 
 export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
   user,
+  isLocalMode = false,
   activeTabOverride,
   onSyncTab,
 }) => {
+  const useLocal = isLocalMode || !user;
+  const effectiveUid = user?.uid || 'local_teacher';
+
   const [activeTab, setActiveTab] = useState<TeacherTab>(
     activeTabOverride || 'kazanimlar'
   );
@@ -137,10 +149,24 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
     let cancelled = false;
     async function loadClassrooms() {
       setLoading(true);
+      if (useLocal) {
+        const local = loadLocalDb();
+        if (cancelled) return;
+        setClassrooms(local.classrooms);
+        if (local.classrooms.length > 0) {
+          const first = local.classrooms[0];
+          setSelectedClassId((prev) => prev || first.id);
+          setGenGrade(first.gradeLevel);
+          setGenSubject(first.subject);
+        }
+        setLoading(false);
+        return;
+      }
+
       try {
         const q = query(
           collection(db, 'classrooms'),
-          where('teacherUid', '==', user.uid),
+          where('teacherUid', '==', effectiveUid),
           limit(20)
         );
         const snap = await getDocs(q);
@@ -177,13 +203,31 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [user.uid, selectedClassId]);
+  }, [effectiveUid, selectedClassId, useLocal]);
 
-  // Load selected classroom details (roster, lessons, submissions, eokulLogs)
+  // Load selected classroom details
   useEffect(() => {
     if (!selectedClassId) return;
     let cancelled = false;
+
     async function loadClassDetails() {
+      if (useLocal) {
+        const local = loadLocalDb();
+        if (cancelled) return;
+        const r = local.rosterByClass[selectedClassId] || [];
+        const l = local.lessonsByClass[selectedClassId] || [];
+        const s = local.submissionsByClass[selectedClassId] || [];
+        const logs = local.logsByClass[selectedClassId] || [];
+        setRoster(r);
+        setLessons(l);
+        if (l.length > 0) {
+          setActiveLessonId((prev) => (l.some((item) => item.id === prev) ? prev : l[0].id));
+        }
+        setSubmissions(s);
+        setEokulLogs(logs);
+        return;
+      }
+
       try {
         const [rosterSnap, lessonsSnap, subsSnap, logsSnap] = await Promise.all([
           getDocs(
@@ -326,7 +370,7 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [selectedClassId]);
+  }, [selectedClassId, useLocal]);
 
   const appendEokulLog = async (
     classId: string,
@@ -338,11 +382,35 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
     const logId = `log_${Date.now()}`;
     const refCode = makeRefCode(recordType.slice(0, 3).toUpperCase());
     const cleanSummary = summary.slice(0, BLUEPRINT_LIMITS.MAX_LOG_SUMMARY_LEN);
+    const entry: EokulLog = {
+      id: logId,
+      classId,
+      lessonId,
+      teacherUid: effectiveUid,
+      recordType,
+      summary: cleanSummary,
+      affectedCount,
+      status: 'synced',
+      eokulRefCode: refCode,
+      syncedAtText: new Date().toLocaleTimeString('tr-TR', {
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
+    };
+
+    if (useLocal) {
+      const local = loadLocalDb();
+      local.logsByClass[classId] = [entry, ...(local.logsByClass[classId] || [])];
+      saveLocalDb(local);
+      setEokulLogs((prev) => [entry, ...prev]);
+      return;
+    }
+
     try {
       await setDoc(doc(db, 'classrooms', classId, 'eokulLogs', logId), {
         classId,
         lessonId,
-        teacherUid: user.uid,
+        teacherUid: effectiveUid,
         recordType,
         summary: cleanSummary,
         affectedCount,
@@ -350,30 +418,13 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
         eokulRefCode: refCode,
         syncedAt: serverTimestamp(),
       });
-      setEokulLogs((prev) => [
-        {
-          id: logId,
-          classId,
-          lessonId,
-          teacherUid: user.uid,
-          recordType,
-          summary: cleanSummary,
-          affectedCount,
-          status: 'synced',
-          eokulRefCode: refCode,
-          syncedAtText: new Date().toLocaleTimeString('tr-TR', {
-            hour: '2-digit',
-            minute: '2-digit',
-          }),
-        },
-        ...prev,
-      ]);
+      setEokulLogs((prev) => [entry, ...prev]);
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `classrooms/${classId}/eokulLogs`);
     }
   };
 
-  // Create initial or new classroom with starter roster & preset lesson
+  // Create initial or new classroom
   const handleCreateClassroom = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorNotice('');
@@ -389,21 +440,86 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
     const lessonId = `les_${Date.now()}`;
     const preset =
       CURRICULUM_PRESETS.find((p) => p.subject === newSubject) || CURRICULUM_PRESETS[0];
+    const teacherName = (user?.displayName || 'Öğretmen').slice(0, BLUEPRINT_LIMITS.MAX_NAME_LEN);
+
+    const newClassroom: Classroom = {
+      id: classId,
+      teacherUid: effectiveUid,
+      teacherName,
+      schoolName: newSchoolName.trim().slice(0, 150) || 'Atatürk Ortaokulu',
+      className: newClassName.trim().slice(0, 60) || '8-A Sınıfı',
+      gradeLevel: newGradeLevel.trim().slice(0, 30) || '8. Sınıf',
+      subject: newSubject.trim().slice(0, 80) || 'Fen Bilimleri',
+      joinCode: normalizedCode.slice(0, 16),
+      autoSyncEokul: true,
+    };
+
+    const starterRoster: RosterStudent[] = STARTER_STUDENTS.map((st, idx) => ({
+      studentId: `st_${st.schoolNumber}_${idx}`,
+      classId,
+      teacherUid: effectiveUid,
+      schoolNumber: st.schoolNumber,
+      fullName: st.fullName,
+      attendanceStatus: 'present',
+      lastQuizScore: 0,
+      lastWorksheetDone: false,
+      eokulSyncStatus: 'synced',
+    }));
+
+    const starterLesson: LessonSession = {
+      id: lessonId,
+      classId,
+      teacherUid: effectiveUid,
+      title: preset.topicTitle,
+      unitName: preset.unitName,
+      gradeLevel: newClassroom.gradeLevel,
+      subject: newClassroom.subject,
+      lessonDate: todayIso(),
+      lessonHour: 1,
+      status: 'active',
+      eokulSynced: true,
+      eokulSyncLabel: 'Ders Defteri e-Okul İşlendi',
+      outcomes: preset.outcomes,
+      worksheetTitle: preset.worksheetTitle,
+      worksheetTasks: preset.worksheetTasks,
+      videoTitle: preset.videoTitle,
+      videoSummary: preset.videoSummary,
+      youtubeVideoId: '',
+      videoScenes: preset.videoScenes,
+      videoSources: [],
+      quizTitle: preset.quizTitle,
+      quizQuestions: preset.quizQuestions,
+      attendancePresentCount: starterRoster.length,
+      attendanceAbsentCount: 0,
+      attendanceLateCount: 0,
+    };
+
+    if (useLocal) {
+      const local = loadLocalDb();
+      local.classrooms = [newClassroom, ...local.classrooms];
+      local.rosterByClass[classId] = starterRoster;
+      local.lessonsByClass[classId] = [starterLesson];
+      local.submissionsByClass[classId] = [];
+      local.logsByClass[classId] = [];
+      saveLocalDb(local);
+      await appendEokulLog(
+        classId,
+        lessonId,
+        'kazanim_defter',
+        `${newClassroom.className} · ${preset.topicTitle} kazanımları e-Okul Ders Defterine işlendi.`,
+        starterRoster.length
+      );
+      setClassrooms(local.classrooms);
+      setSelectedClassId(classId);
+      setStatusNotice(`${newClassroom.className} oluşturuldu. Katılım kodu: ${normalizedCode}`);
+      setCreatingClass(false);
+      return;
+    }
 
     try {
       const batch = writeBatch(db);
-      const teacherName = (user.displayName || 'Öğretmen').slice(0, BLUEPRINT_LIMITS.MAX_NAME_LEN);
-
       batch.set(doc(db, 'classrooms', classId), {
-        id: classId,
-        teacherUid: user.uid,
-        teacherName,
-        schoolName: newSchoolName.trim().slice(0, 150) || 'Atatürk Ortaokulu',
-        className: newClassName.trim().slice(0, 60) || '8-A Sınıfı',
-        gradeLevel: newGradeLevel.trim().slice(0, 30) || '8. Sınıf',
-        subject: newSubject.trim().slice(0, 80) || 'Fen Bilimleri',
-        joinCode: normalizedCode.slice(0, 16),
-        autoSyncEokul: true,
+        ...newClassroom,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -411,54 +527,45 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
       batch.set(doc(db, 'classCodes', normalizedCode), {
         joinCode: normalizedCode,
         classId,
-        teacherUid: user.uid,
-        className: newClassName.trim().slice(0, 60) || '8-A Sınıfı',
-        subject: newSubject.trim().slice(0, 80) || 'Fen Bilimleri',
-        gradeLevel: newGradeLevel.trim().slice(0, 30) || '8. Sınıf',
+        teacherUid: effectiveUid,
+        className: newClassroom.className,
+        subject: newClassroom.subject,
+        gradeLevel: newClassroom.gradeLevel,
         createdAt: serverTimestamp(),
       });
 
-      STARTER_STUDENTS.forEach((st, idx) => {
-        const studentId = `st_${st.schoolNumber}_${idx}`;
-        batch.set(doc(db, 'classrooms', classId, 'roster', studentId), {
-          studentId,
-          classId,
-          teacherUid: user.uid,
-          schoolNumber: st.schoolNumber,
-          fullName: st.fullName,
-          attendanceStatus: 'present',
-          lastQuizScore: 0,
-          lastWorksheetDone: false,
-          eokulSyncStatus: 'synced',
+      starterRoster.forEach((st) => {
+        batch.set(doc(db, 'classrooms', classId, 'roster', st.studentId), {
+          ...st,
           updatedAt: serverTimestamp(),
         });
       });
 
       batch.set(doc(db, 'classrooms', classId, 'lessons', lessonId), {
         classId,
-        teacherUid: user.uid,
-        title: preset.topicTitle,
-        unitName: preset.unitName,
-        gradeLevel: newGradeLevel.trim().slice(0, 30) || preset.gradeLevel,
-        subject: newSubject.trim().slice(0, 80) || preset.subject,
-        lessonDate: todayIso(),
-        lessonHour: 1,
-        status: 'active',
-        eokulSynced: true,
-        eokulSyncLabel: 'Ders Defteri e-Okul İşlendi',
-        outcomes: preset.outcomes,
-        worksheetTitle: preset.worksheetTitle,
-        worksheetTasks: preset.worksheetTasks,
-        videoTitle: preset.videoTitle,
-        videoSummary: preset.videoSummary,
-        youtubeVideoId: '',
-        videoScenes: preset.videoScenes,
-        videoSources: [],
-        quizTitle: preset.quizTitle,
-        quizQuestions: preset.quizQuestions,
-        attendancePresentCount: STARTER_STUDENTS.length,
-        attendanceAbsentCount: 0,
-        attendanceLateCount: 0,
+        teacherUid: effectiveUid,
+        title: starterLesson.title,
+        unitName: starterLesson.unitName,
+        gradeLevel: starterLesson.gradeLevel,
+        subject: starterLesson.subject,
+        lessonDate: starterLesson.lessonDate,
+        lessonHour: starterLesson.lessonHour,
+        status: starterLesson.status,
+        eokulSynced: starterLesson.eokulSynced,
+        eokulSyncLabel: starterLesson.eokulSyncLabel,
+        outcomes: starterLesson.outcomes,
+        worksheetTitle: starterLesson.worksheetTitle,
+        worksheetTasks: starterLesson.worksheetTasks,
+        videoTitle: starterLesson.videoTitle,
+        videoSummary: starterLesson.videoSummary,
+        youtubeVideoId: starterLesson.youtubeVideoId,
+        videoScenes: starterLesson.videoScenes,
+        videoSources: starterLesson.videoSources,
+        quizTitle: starterLesson.quizTitle,
+        quizQuestions: starterLesson.quizQuestions,
+        attendancePresentCount: starterLesson.attendancePresentCount,
+        attendanceAbsentCount: starterLesson.attendanceAbsentCount,
+        attendanceLateCount: starterLesson.attendanceLateCount,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -468,27 +575,14 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
         classId,
         lessonId,
         'kazanim_defter',
-        `${newClassName} · ${preset.topicTitle} kazanımları e-Okul Ders Defterine işlendi.`,
-        STARTER_STUDENTS.length
+        `${newClassroom.className} · ${preset.topicTitle} kazanımları e-Okul Ders Defterine işlendi.`,
+        starterRoster.length
       );
 
-      setClassrooms((prev) => [
-        {
-          id: classId,
-          teacherUid: user.uid,
-          teacherName,
-          schoolName: newSchoolName.trim(),
-          className: newClassName.trim(),
-          gradeLevel: newGradeLevel.trim(),
-          subject: newSubject.trim(),
-          joinCode: normalizedCode,
-          autoSyncEokul: true,
-        },
-        ...prev,
-      ]);
+      setClassrooms((prev) => [newClassroom, ...prev]);
       setSelectedClassId(classId);
       setStatusNotice(
-        `${newClassName} oluşturuldu. Öğrenci katılım kodu: ${normalizedCode}`
+        `${newClassroom.className} oluşturuldu. Öğrenci katılım kodu: ${normalizedCode}`
       );
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'classrooms');
@@ -497,7 +591,7 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
     }
   };
 
-  // Generate new AI lesson package + topic video and save to Firestore
+  // Generate new AI lesson package (with offline fallback when running as static HTML)
   const handleGenerateLesson = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeClass) return;
@@ -506,36 +600,54 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
     setGeneratingLesson(true);
 
     try {
-      const [pkgRes, vidRes] = await Promise.all([
-        fetch('/api/lesson/generate-package', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            gradeLevel: genGrade,
-            subject: genSubject,
-            unitName: genUnit,
-            topicTitle: genTopic,
-            durationMinutes: 40,
-          }),
-        }),
-        fetch('/api/lesson/topic-video', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            gradeLevel: genGrade,
-            subject: genSubject,
-            topicTitle: genTopic,
-          }),
-        }),
-      ]);
+      let pkg: ReturnType<typeof buildOfflineLessonPackage> | null = null;
+      let vid: { youtubeVideoId?: string; sources?: { title: string; uri: string }[] } = {
+        youtubeVideoId: '',
+        sources: [],
+      };
 
-      if (!pkgRes.ok) {
-        const errBody = await pkgRes.json().catch(() => ({}));
-        throw new Error(errBody.error || 'Ders paketi oluşturulamadı.');
+      try {
+        const [pkgRes, vidRes] = await Promise.all([
+          fetch('/api/lesson/generate-package', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              gradeLevel: genGrade,
+              subject: genSubject,
+              unitName: genUnit,
+              topicTitle: genTopic,
+              durationMinutes: 40,
+            }),
+          }),
+          fetch('/api/lesson/topic-video', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              gradeLevel: genGrade,
+              subject: genSubject,
+              topicTitle: genTopic,
+            }),
+          }),
+        ]);
+
+        if (pkgRes.ok) {
+          pkg = await pkgRes.json();
+        }
+        if (vidRes.ok) {
+          vid = await vidRes.json();
+        }
+      } catch {
+        // Static HTML hosting without Node backend
       }
 
-      const pkg = await pkgRes.json();
-      const vid = vidRes.ok ? await vidRes.json() : { youtubeVideoId: '', sources: [] };
+      if (!pkg) {
+        pkg = buildOfflineLessonPackage({
+          gradeLevel: genGrade,
+          subject: genSubject,
+          unitName: genUnit,
+          topicTitle: genTopic,
+        });
+      }
 
       const lessonId = `les_${Date.now()}`;
       const presentCount = roster.filter((s) => s.attendanceStatus === 'present').length;
@@ -543,16 +655,17 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
       const lateCount = roster.filter((s) => s.attendanceStatus === 'late').length;
 
       const autoSync = activeClass.autoSyncEokul;
-      const payload = {
+      const newLesson: LessonSession = {
+        id: lessonId,
         classId: activeClass.id,
-        teacherUid: user.uid,
+        teacherUid: effectiveUid,
         title: String(genTopic).slice(0, BLUEPRINT_LIMITS.MAX_TITLE_LEN),
         unitName: String(genUnit || genTopic).slice(0, BLUEPRINT_LIMITS.MAX_UNIT_LEN),
         gradeLevel: String(genGrade).slice(0, 30),
         subject: String(genSubject).slice(0, 80),
         lessonDate: todayIso(),
         lessonHour: Number(genHour) || 1,
-        status: 'active' as const,
+        status: 'active',
         eokulSynced: autoSync,
         eokulSyncLabel: autoSync ? 'Ders Defteri e-Okul İşlendi' : 'Aktarım Bekliyor',
         outcomes: Array.isArray(pkg.outcomes) ? pkg.outcomes.slice(0, 10) : [],
@@ -568,16 +681,24 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
         attendancePresentCount: presentCount,
         attendanceAbsentCount: absentCount,
         attendanceLateCount: lateCount,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
       };
 
-      await setDoc(doc(db, 'classrooms', activeClass.id, 'lessons', lessonId), payload);
+      if (useLocal) {
+        const local = loadLocalDb();
+        local.lessonsByClass[activeClass.id] = [
+          newLesson,
+          ...(local.lessonsByClass[activeClass.id] || []),
+        ];
+        saveLocalDb(local);
+      } else {
+        const { id: _ignoreId, ...firestorePayload } = newLesson;
+        await setDoc(doc(db, 'classrooms', activeClass.id, 'lessons', lessonId), {
+          ...firestorePayload,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
 
-      const newLesson: LessonSession = {
-        id: lessonId,
-        ...payload,
-      };
       setLessons((prev) => [newLesson, ...prev]);
       setActiveLessonId(lessonId);
 
@@ -587,7 +708,7 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
           lessonId,
           'kazanim_defter',
           `${activeClass.className} · ${genHour}. Ders "${genTopic}" kazanımları e-Okul Ders Defterine otomatik kaydedildi.`,
-          payload.outcomes.length
+          newLesson.outcomes.length
         );
       }
 
@@ -603,7 +724,7 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
     }
   };
 
-  // Search grounded web video for existing active lesson
+  // Search grounded web video
   const handleSearchWebVideo = async () => {
     if (!activeClass || !activeLesson) return;
     setSearchingVideo(true);
@@ -619,18 +740,25 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
         }),
       });
       if (!res.ok) {
-        const errBody = await res.json().catch(() => ({}));
-        throw new Error(errBody.error || 'Video araması başarısız oldu.');
+        throw new Error('Canlı web video araması yalnızca sunucu modunda aktiftir; Etkileşimli Video sekmesini kullanabilirsiniz.');
       }
       const data = await res.json();
       const youtubeVideoId = String(data.youtubeVideoId || '').slice(0, 32);
       const videoSources = Array.isArray(data.sources) ? data.sources.slice(0, 8) : [];
 
-      await updateDoc(doc(db, 'classrooms', activeClass.id, 'lessons', activeLesson.id), {
-        youtubeVideoId,
-        videoSources,
-        updatedAt: serverTimestamp(),
-      });
+      if (useLocal) {
+        const local = loadLocalDb();
+        local.lessonsByClass[activeClass.id] = (local.lessonsByClass[activeClass.id] || []).map(
+          (l) => (l.id === activeLesson.id ? { ...l, youtubeVideoId, videoSources } : l)
+        );
+        saveLocalDb(local);
+      } else {
+        await updateDoc(doc(db, 'classrooms', activeClass.id, 'lessons', activeLesson.id), {
+          youtubeVideoId,
+          videoSources,
+          updatedAt: serverTimestamp(),
+        });
+      }
 
       setLessons((prev) =>
         prev.map((l) =>
@@ -672,34 +800,41 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
     const cleanNo = newStudentNo.trim().slice(0, 20);
     const cleanName = newStudentName.trim().slice(0, 120);
     const studentId = `st_${Date.now()}`;
+    const newStudent: RosterStudent = {
+      studentId,
+      classId: activeClass.id,
+      teacherUid: effectiveUid,
+      schoolNumber: cleanNo,
+      fullName: cleanName,
+      attendanceStatus: 'present',
+      lastQuizScore: 0,
+      lastWorksheetDone: false,
+      eokulSyncStatus: 'pending',
+    };
+
+    if (useLocal) {
+      const local = loadLocalDb();
+      const updated = [...(local.rosterByClass[activeClass.id] || []), newStudent].sort(
+        (a, b) => a.schoolNumber.localeCompare(b.schoolNumber, 'tr')
+      );
+      local.rosterByClass[activeClass.id] = updated;
+      saveLocalDb(local);
+      setRoster(updated);
+      setNewStudentNo('');
+      setNewStudentName('');
+      setStatusNotice(`${cleanName} (${cleanNo}) sınıf listesine eklendi.`);
+      return;
+    }
+
     try {
       await setDoc(doc(db, 'classrooms', activeClass.id, 'roster', studentId), {
-        studentId,
-        classId: activeClass.id,
-        teacherUid: user.uid,
-        schoolNumber: cleanNo,
-        fullName: cleanName,
-        attendanceStatus: 'present',
-        lastQuizScore: 0,
-        lastWorksheetDone: false,
-        eokulSyncStatus: 'pending',
+        ...newStudent,
         updatedAt: serverTimestamp(),
       });
       setRoster((prev) =>
-        [
-          ...prev,
-          {
-            studentId,
-            classId: activeClass.id,
-            teacherUid: user.uid,
-            schoolNumber: cleanNo,
-            fullName: cleanName,
-            attendanceStatus: 'present' as AttendanceStatus,
-            lastQuizScore: 0,
-            lastWorksheetDone: false,
-            eokulSyncStatus: 'pending' as const,
-          },
-        ].sort((a, b) => a.schoolNumber.localeCompare(b.schoolNumber, 'tr'))
+        [...prev, newStudent].sort((a, b) =>
+          a.schoolNumber.localeCompare(b.schoolNumber, 'tr')
+        )
       );
       setNewStudentNo('');
       setNewStudentName('');
@@ -713,10 +848,47 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
     if (!activeClass || !activeLesson) return;
     setSavingAttendance(true);
     setErrorNotice('');
+    const syncStatus = activeClass.autoSyncEokul ? 'synced' : 'pending';
+    const presentCount = roster.filter((s) => s.attendanceStatus === 'present').length;
+    const absentCount = roster.filter((s) => s.attendanceStatus === 'absent').length;
+    const lateCount = roster.filter((s) => s.attendanceStatus === 'late').length;
+
+    if (useLocal) {
+      const local = loadLocalDb();
+      const updatedRoster = roster.map((st) => ({ ...st, eokulSyncStatus: syncStatus as 'synced' | 'pending' }));
+      local.rosterByClass[activeClass.id] = updatedRoster;
+      local.lessonsByClass[activeClass.id] = (local.lessonsByClass[activeClass.id] || []).map((l) =>
+        l.id === activeLesson.id
+          ? {
+              ...l,
+              attendancePresentCount: presentCount,
+              attendanceAbsentCount: absentCount,
+              attendanceLateCount: lateCount,
+            }
+          : l
+      );
+      saveLocalDb(local);
+      setRoster(updatedRoster);
+      if (activeClass.autoSyncEokul) {
+        await appendEokulLog(
+          activeClass.id,
+          activeLesson.id,
+          'yoklama',
+          `${activeClass.className} · ${activeLesson.lessonHour}. Ders Yoklaması (${presentCount} Var, ${absentCount} Yok, ${lateCount} Geç) e-Okul'a kaydedildi.`,
+          roster.length
+        );
+      }
+      setStatusNotice(
+        activeClass.autoSyncEokul
+          ? "Yoklama kaydedildi ve e-Okul devamsızlık fişine işlendi."
+          : 'Yoklama kaydedildi.'
+      );
+      setSavingAttendance(false);
+      return;
+    }
+
     try {
       const batch = writeBatch(db);
-      const syncStatus = activeClass.autoSyncEokul ? 'synced' : 'pending';
-
       roster.forEach((st) => {
         batch.update(doc(db, 'classrooms', activeClass.id, 'roster', st.studentId), {
           attendanceStatus: st.attendanceStatus,
@@ -724,10 +896,6 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
           updatedAt: serverTimestamp(),
         });
       });
-
-      const presentCount = roster.filter((s) => s.attendanceStatus === 'present').length;
-      const absentCount = roster.filter((s) => s.attendanceStatus === 'absent').length;
-      const lateCount = roster.filter((s) => s.attendanceStatus === 'late').length;
 
       if (activeLesson.status !== 'completed') {
         batch.update(doc(db, 'classrooms', activeClass.id, 'lessons', activeLesson.id), {
@@ -766,10 +934,43 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
   const handleSyncGradesToEokul = async () => {
     if (!activeClass || !activeLesson) return;
     setSyncingEokul(true);
-    try {
-      const lessonSubs = submissions.filter((s) => s.lessonId === activeLesson.id);
-      const batch = writeBatch(db);
+    const lessonSubs = submissions.filter((s) => s.lessonId === activeLesson.id);
 
+    if (useLocal) {
+      const local = loadLocalDb();
+      local.submissionsByClass[activeClass.id] = (local.submissionsByClass[activeClass.id] || []).map(
+        (s) => (s.lessonId === activeLesson.id ? { ...s, eokulGradeSynced: true } : s)
+      );
+      local.rosterByClass[activeClass.id] = (local.rosterByClass[activeClass.id] || []).map((r) => {
+        const sub = lessonSubs.find(
+          (s) => s.schoolNumber === r.schoolNumber || s.studentName.toLowerCase() === r.fullName.toLowerCase()
+        );
+        return sub
+          ? {
+              ...r,
+              lastQuizScore: sub.quizScore,
+              lastWorksheetDone: sub.worksheetCompleted,
+              eokulSyncStatus: 'synced',
+            }
+          : { ...r, eokulSyncStatus: 'synced' };
+      });
+      saveLocalDb(local);
+      setRoster(local.rosterByClass[activeClass.id]);
+      setSubmissions(local.submissionsByClass[activeClass.id]);
+      await appendEokulLog(
+        activeClass.id,
+        activeLesson.id,
+        'degerlendirme',
+        `${activeClass.className} · ${lessonSubs.length} öğrencinin etkinlik ve ders sonu test puanları e-Okul sistemine işlendi.`,
+        lessonSubs.length
+      );
+      setStatusNotice("Tüm değerlendirme puanları ve etkinlik kayıtları e-Okul'a işlendi.");
+      setSyncingEokul(false);
+      return;
+    }
+
+    try {
+      const batch = writeBatch(db);
       lessonSubs.forEach((sub) => {
         batch.update(
           doc(db, 'classrooms', activeClass.id, 'submissions', sub.id),
@@ -833,6 +1034,20 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
   const handleToggleAutoSync = async () => {
     if (!activeClass) return;
     const nextVal = !activeClass.autoSyncEokul;
+
+    if (useLocal) {
+      const local = loadLocalDb();
+      local.classrooms = local.classrooms.map((c) =>
+        c.id === activeClass.id ? { ...c, autoSyncEokul: nextVal } : c
+      );
+      saveLocalDb(local);
+      setClassrooms(local.classrooms);
+      setStatusNotice(
+        nextVal ? 'Otomatik e-Okul kaydı etkinleştirildi.' : 'Otomatik e-Okul kaydı duraklatıldı.'
+      );
+      return;
+    }
+
     try {
       await updateDoc(doc(db, 'classrooms', activeClass.id), {
         autoSyncEokul: nextVal,
@@ -902,14 +1117,13 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
     );
   }
 
-  // First-time onboarding when teacher has no classroom yet
   if (classrooms.length === 0) {
     return (
       <div className="max-w-5xl mx-auto px-6 py-10">
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch">
           <div className="lg:col-span-5 relative min-h-[240px]">
             <img
-              src="/src/assets/images/hero_classroom_desk_1796804701596.jpg"
+              src={heroDeskImg}
               alt="Öğretmen Masası"
               referrerPolicy="no-referrer"
               className="w-full h-full object-cover"
@@ -1180,7 +1394,6 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
           {/* TAB 1: KAZANIMLAR & DERS PLANI */}
           {activeTab === 'kazanimlar' && (
             <div className="space-y-6">
-              {/* Active Lesson Outcomes */}
               {activeLesson && (
                 <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-6">
                   <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-5">
@@ -1235,7 +1448,6 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
                     </div>
                   </div>
 
-                  {/* Quick Next Step Links */}
                   <div className="flex flex-wrap items-center gap-3 pt-2">
                     <button
                       type="button"
@@ -1265,7 +1477,7 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
                 </section>
               )}
 
-              {/* New Lesson AI Generator */}
+              {/* New Lesson Generator */}
               <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
@@ -1499,7 +1711,6 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
                 </table>
               </div>
 
-              {/* Add Student Inline */}
               <form
                 onSubmit={handleAddStudent}
                 className="flex flex-wrap items-end gap-3 pt-2 border-t border-slate-200"
@@ -1546,7 +1757,7 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
             <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
               <div className="relative h-36 sm:h-44 overflow-hidden border-b border-slate-200">
                 <img
-                  src="/src/assets/images/worksheet_banner_1796804704349.jpg"
+                  src={worksheetBannerImg}
                   alt="Etkinlik Çalışma Kağıdı"
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"
@@ -1607,7 +1818,6 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
                   ))}
                 </div>
 
-                {/* Live Student Worksheet Submissions */}
                 <div className="space-y-3 no-print">
                   <h3 className="text-sm font-semibold text-slate-900">
                     Öğrenci Çalışma Kağıdı Teslimleri ({lessonSubmissions.filter((s) => s.worksheetCompleted).length})
@@ -1819,7 +2029,6 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
                   </div>
                 </div>
 
-                {/* Official Summary Strip */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
                   <div className="border border-slate-200 rounded-lg p-4">
                     <div className="text-xs text-slate-500">Kayıtlı Öğrenci</div>
@@ -1847,7 +2056,6 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
                   </div>
                 </div>
 
-                {/* Student e-Okul Ledger Table */}
                 <div className="overflow-x-auto border border-slate-200 rounded-lg">
                   <table className="w-full text-left border-collapse text-sm">
                     <thead>
@@ -1898,7 +2106,6 @@ export const TeacherWorkspace: React.FC<TeacherWorkspaceProps> = ({
                   </table>
                 </div>
 
-                {/* Automated e-Okul Sync Log */}
                 <div className="space-y-3">
                   <h3 className="text-sm font-semibold text-slate-900">
                     Otomatik Kayıt Günlüğü (Ders Defteri, Yoklama ve Notlar)

@@ -15,11 +15,13 @@ import {
   LogOut,
   Loader2,
   UserCheck,
+  HardDrive,
 } from 'lucide-react';
 import {
   auth,
   db,
   handleFirestoreError,
+  isStandaloneFileProtocol,
   OperationType,
   signInWithGoogle,
   signOutUser,
@@ -28,6 +30,7 @@ import type { PreferredRole } from './types';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { TeacherWorkspace } from './components/TeacherWorkspace';
 import { StudentWorkspace } from './components/StudentWorkspace';
+import heroDeskImg from './assets/images/hero_classroom_desk_1796804701596.jpg';
 
 type PortalMode = 'teacher' | 'student';
 type TeacherTab =
@@ -41,17 +44,31 @@ type TeacherTab =
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  const [localMode, setLocalMode] = useState<boolean>(isStandaloneFileProtocol);
   const [portalMode, setPortalMode] = useState<PortalMode>('teacher');
   const [teacherTab, setTeacherTab] = useState<TeacherTab>('kazanimlar');
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState('');
 
   useEffect(() => {
+    if (!auth || isStandaloneFileProtocol) {
+      setAuthReady(true);
+      return;
+    }
+
+    const fallbackTimer = window.setTimeout(() => {
+      setAuthReady(true);
+    }, 2500);
+
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
+      window.clearTimeout(fallbackTimer);
       setUser(currentUser);
       setAuthReady(true);
+      if (currentUser) {
+        setLocalMode(false);
+      }
 
-      if (currentUser && currentUser.emailVerified) {
+      if (currentUser && currentUser.emailVerified && db) {
         try {
           const userRef = doc(db, 'users', currentUser.uid);
           const snap = await getDoc(userRef);
@@ -74,7 +91,11 @@ export default function App() {
         }
       }
     });
-    return unsubscribe;
+
+    return () => {
+      window.clearTimeout(fallbackTimer);
+      unsubscribe();
+    };
   }, []);
 
   const handleLogin = async (preferred?: PortalMode) => {
@@ -83,29 +104,52 @@ export default function App() {
     try {
       if (preferred) setPortalMode(preferred);
       await signInWithGoogle();
+      setLocalMode(false);
     } catch (err) {
-      setAuthError(
-        err instanceof Error
-          ? err.message
-          : 'Google ile giriş yapılırken bir sorun oluştu.'
-      );
+      const msg = err instanceof Error ? err.message : '';
+      if (
+        msg.includes('unauthorized-domain') ||
+        msg.includes('operation-not-supported') ||
+        msg.includes('AUTH_UNAVAILABLE_IN_LOCAL_HTML')
+      ) {
+        setLocalMode(true);
+        setAuthError(
+          'Bu alan adı statik HTML olarak çalıştırıldığı için Yerel HTML Modu otomatik etkinleştirildi.'
+        );
+      } else {
+        setAuthError(
+          msg || 'Google ile giriş yapılırken bir sorun oluştu.'
+        );
+      }
     } finally {
       setSigningIn(false);
     }
   };
 
-  const handleLogout = async () => {
-    await signOutUser();
+  const enterLocalMode = (preferred: PortalMode = 'teacher') => {
+    setAuthError('');
+    setPortalMode(preferred);
+    setLocalMode(true);
   };
+
+  const handleLogout = async () => {
+    if (user) {
+      await signOutUser();
+    }
+    setLocalMode(false);
+  };
+
+  const isSessionActive = Boolean(user || localMode);
 
   const handleNavClick = (
     target: 'overview' | 'teacher' | 'student' | 'eokul'
   ) => {
-    if (!user) {
+    if (!isSessionActive) {
       if (target === 'student') {
-        handleLogin('student');
+        enterLocalMode('student');
       } else if (target === 'teacher' || target === 'eokul') {
-        handleLogin('teacher');
+        enterLocalMode('teacher');
+        if (target === 'eokul') setTeacherTab('eokul');
       } else {
         document.getElementById('ders-akisi')?.scrollIntoView({ behavior: 'smooth' });
       }
@@ -117,9 +161,6 @@ export default function App() {
     } else if (target === 'eokul') {
       setPortalMode('teacher');
       setTeacherTab('eokul');
-    } else if (target === 'teacher') {
-      setPortalMode('teacher');
-      setTeacherTab('kazanimlar');
     } else {
       setPortalMode('teacher');
       setTeacherTab('kazanimlar');
@@ -178,7 +219,7 @@ export default function App() {
 
             {/* Zone 3: 1 primary action */}
             <div className="flex items-center shrink-0">
-              {user ? (
+              {isSessionActive ? (
                 <button
                   type="button"
                   onClick={handleLogout}
@@ -213,7 +254,7 @@ export default function App() {
               Oturum hazırlanıyor...
             </div>
           </div>
-        ) : !user ? (
+        ) : !isSessionActive ? (
           <main id="top" className="flex-1">
             {/* Hero Split Section */}
             <section className="max-w-[1400px] mx-auto px-4 sm:px-6 py-10 sm:py-14">
@@ -239,7 +280,7 @@ export default function App() {
                   </p>
 
                   {authError && (
-                    <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700">
+                    <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900">
                       {authError}
                     </div>
                   )}
@@ -263,12 +304,20 @@ export default function App() {
                       <GraduationCap className="w-4 h-4" />
                       Öğrenci Girişi
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => enterLocalMode('teacher')}
+                      className="inline-flex items-center gap-2 px-4 py-3 text-sm font-medium text-slate-700 bg-slate-100 rounded-lg hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <HardDrive className="w-4 h-4" />
+                      HTML Yerel Modda Aç
+                    </button>
                   </div>
                 </div>
 
                 <div className="lg:col-span-6 relative min-h-[280px]">
                   <img
-                    src="/src/assets/images/hero_classroom_desk_1796804701596.jpg"
+                    src={heroDeskImg}
                     alt="Modern öğretmen masası ve ders planı ekranı"
                     referrerPolicy="no-referrer"
                     className="w-full lg:h-full object-cover"
@@ -346,7 +395,7 @@ export default function App() {
               <div className="max-w-[1400px] mx-auto px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-4">
                 <div className="text-xs text-slate-600 flex items-center gap-2">
                   <span className="font-medium text-slate-900">
-                    {user.displayName || user.email}
+                    {user ? user.displayName || user.email : 'HTML Yerel Mod (Tarayıcı Hafızası)'}
                   </span>
                   <span aria-hidden="true">·</span>
                   <span>
@@ -386,11 +435,12 @@ export default function App() {
             {portalMode === 'teacher' ? (
               <TeacherWorkspace
                 user={user}
+                isLocalMode={!user}
                 activeTabOverride={teacherTab}
                 onSyncTab={setTeacherTab}
               />
             ) : (
-              <StudentWorkspace user={user} />
+              <StudentWorkspace user={user} isLocalMode={!user} />
             )}
           </div>
         )}

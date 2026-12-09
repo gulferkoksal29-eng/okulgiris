@@ -23,7 +23,36 @@
     />
   </head>
   <body class="bg-[#F6F8FB] text-[#0F172A] antialiased selection:bg-[#0284C7]/15 selection:text-[#0F172A]">
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
+    <div id="root">
+      <div style="min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:system-ui,sans-serif;color:#334155;padding:24px;text-align:center;">
+        <div id="boot-fallback" style="max-width:440px;">
+          <p style="font-size:15px;font-weight:600;margin:0 0 8px;">Sınıf Asistanı yükleniyor...</p>
+          <p id="boot-help" style="display:none;font-size:13px;color:#64748b;margin:8px 0 16px;line-height:1.5;">
+            Bu sayfa derlenmemiş kaynak dizinden açıldı. Hazır tek dosyalı HTML sürümüne yönlendiriliyorsunuz.
+          </p>
+          <a id="boot-link" href="./docs/index.html" style="display:none;padding:10px 18px;background:#0284C7;color:#fff;border-radius:8px;text-decoration:none;font-size:13px;font-weight:600;">
+            Hazır HTML Uygulamasını Aç
+          </a>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.tsx" onerror="window.__MAIN_LOAD_ERROR__=true"></script>
+    <script>
+      setTimeout(function () {
+        if (!window.__APP_MOUNTED__ && document.querySelector('script[src="/src/main.tsx"]')) {
+          var help = document.getElementById('boot-help');
+          var link = document.getElementById('boot-link');
+          if (help) help.style.display = 'block';
+          if (link) link.style.display = 'inline-block';
+          if (window.location.pathname.indexOf('/docs/') === -1) {
+            fetch('./docs/index.html', { method: 'HEAD' })
+              .then(function (r) {
+                if (r.ok) window.location.replace('./docs/index.html');
+              })
+              .catch(function () {});
+          }
+        }
+      }, 1500);
+    </script>
   </body>
 </html>

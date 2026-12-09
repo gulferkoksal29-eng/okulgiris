@@ -13,6 +13,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import type { VideoScene, VideoSource } from '../types';
+import videoPosterImg from '../assets/images/video_poster_science_1796804702181.jpg';
 
 interface TopicVideoPlayerProps {
   videoTitle: string;
@@ -323,7 +324,7 @@ export const TopicVideoPlayer: React.FC<TopicVideoPlayerProps> = ({
         <div className="bg-[#0F172A] text-white">
           <div className="relative min-h-[300px] sm:min-h-[340px] flex flex-col justify-between p-6 overflow-hidden">
             <img
-              src="/src/assets/images/video_poster_science_1796804702181.jpg"
+              src={videoPosterImg}
               alt={videoTitle}
               referrerPolicy="no-referrer"
               className="absolute inset-0 w-full h-full object-cover opacity-20 pointer-events-none"

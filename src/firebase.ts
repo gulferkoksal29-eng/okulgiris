@@ -4,29 +4,50 @@ import {
   GoogleAuthProvider,
   signInWithPopup,
   signOut,
+  type Auth,
   type User,
 } from 'firebase/auth';
 import {
   getFirestore,
   doc,
   getDocFromServer,
+  type Firestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
-export const auth = getAuth(app);
+export const isStandaloneFileProtocol =
+  typeof window !== 'undefined' && window.location.protocol === 'file:';
+
+let appInstance: ReturnType<typeof initializeApp> | null = null;
+let dbInstance: Firestore | null = null;
+let authInstance: Auth | null = null;
+
+try {
+  appInstance = initializeApp(firebaseConfig);
+  dbInstance = getFirestore(appInstance, firebaseConfig.firestoreDatabaseId);
+  authInstance = getAuth(appInstance);
+} catch (err) {
+  console.warn('Firebase initialization skipped in restricted environment:', err);
+}
+
+export const db = dbInstance as Firestore;
+export const auth = authInstance as Auth;
 
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export async function signInWithGoogle(): Promise<User> {
-  const result = await signInWithPopup(auth, googleProvider);
+  if (!authInstance || isStandaloneFileProtocol) {
+    throw new Error('AUTH_UNAVAILABLE_IN_LOCAL_HTML');
+  }
+  const result = await signInWithPopup(authInstance, googleProvider);
   return result.user;
 }
 
 export async function signOutUser(): Promise<void> {
-  await signOut(auth);
+  if (authInstance) {
+    await signOut(authInstance);
+  }
 }
 
 export enum OperationType {
@@ -63,13 +84,13 @@ export function handleFirestoreError(
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
+      userId: authInstance?.currentUser?.uid,
+      email: authInstance?.currentUser?.email,
+      emailVerified: authInstance?.currentUser?.emailVerified,
+      isAnonymous: authInstance?.currentUser?.isAnonymous,
+      tenantId: authInstance?.currentUser?.tenantId,
       providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
+        authInstance?.currentUser?.providerData?.map((provider) => ({
           providerId: provider.providerId,
           email: provider.email,
         })) || [],
@@ -82,8 +103,9 @@ export function handleFirestoreError(
 }
 
 async function testConnection() {
+  if (!dbInstance || isStandaloneFileProtocol) return;
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
+    await getDocFromServer(doc(dbInstance, 'test', 'connection'));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.error('Please check your Firebase configuration.');
