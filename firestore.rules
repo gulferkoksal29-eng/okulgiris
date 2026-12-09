@@ -1,0 +1,450 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'gulferkoksal29@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidJoinCode(code) {
+      return code is string && code.size() >= 4 && code.size() <= 16 && code.matches('^[A-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isClassTeacher(classId) {
+      return isVerified() &&
+        exists(/databases/$(database)/documents/classrooms/$(classId)) &&
+        get(/databases/$(database)/documents/classrooms/$(classId)).data.teacherUid == request.auth.uid;
+    }
+
+    function isEnrolledStudent(classId) {
+      return isVerified() &&
+        exists(/databases/$(database)/documents/enrollments/$(classId + '_' + request.auth.uid));
+    }
+
+    // --- Entity Validation Helpers ---
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'preferredRole', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'preferredRole', 'schoolNumber', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.preferredRole in ['teacher', 'student'] &&
+        (!('schoolNumber' in data) || (data.schoolNumber is string && data.schoolNumber.size() <= 20)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidClassCode(data) {
+      return data.keys().hasAll(['joinCode', 'classId', 'teacherUid', 'className', 'subject', 'gradeLevel', 'createdAt']) &&
+        data.keys().hasOnly(['joinCode', 'classId', 'teacherUid', 'className', 'subject', 'gradeLevel', 'createdAt']) &&
+        isValidJoinCode(data.joinCode) &&
+        isValidId(data.classId) &&
+        isValidId(data.teacherUid) &&
+        data.className is string && data.className.size() >= 1 && data.className.size() <= 60 &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 80 &&
+        data.gradeLevel is string && data.gradeLevel.size() >= 1 && data.gradeLevel.size() <= 30 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidClassroom(data) {
+      return data.keys().hasAll([
+          'id', 'teacherUid', 'teacherName', 'schoolName', 'className',
+          'gradeLevel', 'subject', 'joinCode', 'autoSyncEokul', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'teacherUid', 'teacherName', 'schoolName', 'className',
+          'gradeLevel', 'subject', 'joinCode', 'autoSyncEokul', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.teacherUid) &&
+        data.teacherName is string && data.teacherName.size() >= 1 && data.teacherName.size() <= 120 &&
+        data.schoolName is string && data.schoolName.size() >= 1 && data.schoolName.size() <= 150 &&
+        data.className is string && data.className.size() >= 1 && data.className.size() <= 60 &&
+        data.gradeLevel is string && data.gradeLevel.size() >= 1 && data.gradeLevel.size() <= 30 &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 80 &&
+        isValidJoinCode(data.joinCode) &&
+        data.autoSyncEokul is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRosterStudent(data) {
+      return data.keys().hasAll([
+          'studentId', 'classId', 'teacherUid', 'schoolNumber', 'fullName',
+          'attendanceStatus', 'lastQuizScore', 'lastWorksheetDone', 'eokulSyncStatus', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'studentId', 'classId', 'teacherUid', 'schoolNumber', 'fullName',
+          'attendanceStatus', 'lastQuizScore', 'lastWorksheetDone', 'eokulSyncStatus', 'updatedAt'
+        ]) &&
+        isValidId(data.studentId) &&
+        isValidId(data.classId) &&
+        isValidId(data.teacherUid) &&
+        data.schoolNumber is string && data.schoolNumber.size() >= 1 && data.schoolNumber.size() <= 20 &&
+        data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120 &&
+        data.attendanceStatus in ['present', 'absent', 'late', 'excused'] &&
+        data.lastQuizScore is int && data.lastQuizScore >= 0 && data.lastQuizScore <= 100 &&
+        data.lastWorksheetDone is bool &&
+        data.eokulSyncStatus in ['synced', 'pending'] &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidEnrollment(data) {
+      return data.keys().hasAll([
+          'classId', 'joinCode', 'studentUid', 'studentName', 'schoolNumber',
+          'className', 'subject', 'teacherUid', 'joinedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'classId', 'joinCode', 'studentUid', 'studentName', 'schoolNumber',
+          'className', 'subject', 'teacherUid', 'joinedAt'
+        ]) &&
+        isValidId(data.classId) &&
+        isValidJoinCode(data.joinCode) &&
+        isValidId(data.studentUid) &&
+        data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120 &&
+        data.schoolNumber is string && data.schoolNumber.size() >= 1 && data.schoolNumber.size() <= 20 &&
+        data.className is string && data.className.size() >= 1 && data.className.size() <= 60 &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 80 &&
+        isValidId(data.teacherUid) &&
+        data.joinedAt is timestamp;
+    }
+
+    function isValidLessonSession(data) {
+      return data.keys().hasAll([
+          'classId', 'teacherUid', 'title', 'unitName', 'gradeLevel', 'subject',
+          'lessonDate', 'lessonHour', 'status', 'eokulSynced', 'eokulSyncLabel',
+          'outcomes', 'worksheetTitle', 'worksheetTasks', 'videoTitle', 'videoSummary',
+          'youtubeVideoId', 'videoScenes', 'videoSources', 'quizTitle', 'quizQuestions',
+          'attendancePresentCount', 'attendanceAbsentCount', 'attendanceLateCount',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'classId', 'teacherUid', 'title', 'unitName', 'gradeLevel', 'subject',
+          'lessonDate', 'lessonHour', 'status', 'eokulSynced', 'eokulSyncLabel',
+          'outcomes', 'worksheetTitle', 'worksheetTasks', 'videoTitle', 'videoSummary',
+          'youtubeVideoId', 'videoScenes', 'videoSources', 'quizTitle', 'quizQuestions',
+          'attendancePresentCount', 'attendanceAbsentCount', 'attendanceLateCount',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.classId) &&
+        isValidId(data.teacherUid) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 180 &&
+        data.unitName is string && data.unitName.size() >= 1 && data.unitName.size() <= 150 &&
+        data.gradeLevel is string && data.gradeLevel.size() >= 1 && data.gradeLevel.size() <= 30 &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 80 &&
+        data.lessonDate is string && data.lessonDate.size() >= 8 && data.lessonDate.size() <= 20 &&
+        data.lessonHour is int && data.lessonHour >= 1 && data.lessonHour <= 12 &&
+        data.status in ['active', 'completed'] &&
+        data.eokulSynced is bool &&
+        data.eokulSyncLabel is string && data.eokulSyncLabel.size() <= 80 &&
+        data.outcomes is list && data.outcomes.size() <= 10 &&
+        (data.outcomes.size() == 0 || data.outcomes[0] is map) &&
+        data.worksheetTitle is string && data.worksheetTitle.size() <= 180 &&
+        data.worksheetTasks is list && data.worksheetTasks.size() <= 12 &&
+        (data.worksheetTasks.size() == 0 || data.worksheetTasks[0] is map) &&
+        data.videoTitle is string && data.videoTitle.size() <= 180 &&
+        data.videoSummary is string && data.videoSummary.size() <= 600 &&
+        data.youtubeVideoId is string && data.youtubeVideoId.size() <= 32 &&
+        data.videoScenes is list && data.videoScenes.size() <= 10 &&
+        (data.videoScenes.size() == 0 || data.videoScenes[0] is map) &&
+        data.videoSources is list && data.videoSources.size() <= 8 &&
+        (data.videoSources.size() == 0 || data.videoSources[0] is map) &&
+        data.quizTitle is string && data.quizTitle.size() <= 180 &&
+        data.quizQuestions is list && data.quizQuestions.size() <= 12 &&
+        (data.quizQuestions.size() == 0 || data.quizQuestions[0] is map) &&
+        data.attendancePresentCount is int && data.attendancePresentCount >= 0 && data.attendancePresentCount <= 200 &&
+        data.attendanceAbsentCount is int && data.attendanceAbsentCount >= 0 && data.attendanceAbsentCount <= 200 &&
+        data.attendanceLateCount is int && data.attendanceLateCount >= 0 && data.attendanceLateCount <= 200 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSubmission(data) {
+      return data.keys().hasAll([
+          'classId', 'lessonId', 'studentUid', 'studentName', 'schoolNumber', 'teacherUid',
+          'worksheetAnswers', 'worksheetCompleted', 'quizAnswers', 'quizScore',
+          'quizTotal', 'quizCompleted', 'eokulGradeSynced', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'classId', 'lessonId', 'studentUid', 'studentName', 'schoolNumber', 'teacherUid',
+          'worksheetAnswers', 'worksheetCompleted', 'quizAnswers', 'quizScore',
+          'quizTotal', 'quizCompleted', 'eokulGradeSynced', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.classId) &&
+        isValidId(data.lessonId) &&
+        isValidId(data.studentUid) &&
+        data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120 &&
+        data.schoolNumber is string && data.schoolNumber.size() >= 1 && data.schoolNumber.size() <= 20 &&
+        isValidId(data.teacherUid) &&
+        data.worksheetAnswers is list && data.worksheetAnswers.size() <= 15 &&
+        (data.worksheetAnswers.size() == 0 || data.worksheetAnswers[0] is string) &&
+        data.worksheetCompleted is bool &&
+        data.quizAnswers is list && data.quizAnswers.size() <= 15 &&
+        (data.quizAnswers.size() == 0 || data.quizAnswers[0] is int) &&
+        data.quizScore is int && data.quizScore >= 0 && data.quizScore <= 100 &&
+        data.quizTotal is int && data.quizTotal >= 0 && data.quizTotal <= 100 &&
+        data.quizCompleted is bool &&
+        data.eokulGradeSynced is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidEokulLog(data) {
+      return data.keys().hasAll([
+          'classId', 'lessonId', 'teacherUid', 'recordType', 'summary',
+          'affectedCount', 'status', 'eokulRefCode', 'syncedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'classId', 'lessonId', 'teacherUid', 'recordType', 'summary',
+          'affectedCount', 'status', 'eokulRefCode', 'syncedAt'
+        ]) &&
+        isValidId(data.classId) &&
+        isValidId(data.lessonId) &&
+        isValidId(data.teacherUid) &&
+        data.recordType in ['yoklama', 'kazanim_defter', 'etkinlik', 'degerlendirme'] &&
+        data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 300 &&
+        data.affectedCount is int && data.affectedCount >= 0 && data.affectedCount <= 200 &&
+        data.status in ['synced', 'pending'] &&
+        data.eokulRefCode is string && data.eokulRefCode.size() >= 1 && data.eokulRefCode.size() <= 40 &&
+        data.syncedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    match /admins/{userId} {
+      allow get: if isOwner(userId) || isAdmin();
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isOwner(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && (isOwner(userId) || isAdmin()) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'preferredRole', 'schoolNumber', 'updatedAt']);
+      allow delete: if isAdmin();
+    }
+
+    match /classCodes/{joinCode} {
+      allow get: if isVerified() && isValidJoinCode(joinCode);
+      allow list: if false;
+      allow create: if isVerified() && isValidJoinCode(joinCode) &&
+        isValidClassCode(incoming()) &&
+        incoming().joinCode == joinCode &&
+        incoming().teacherUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerified() && isValidJoinCode(joinCode) &&
+        (existing().teacherUid == request.auth.uid || isAdmin());
+    }
+
+    match /classrooms/{classId} {
+      allow get: if isValidId(classId) && isVerified() &&
+        (existing().teacherUid == request.auth.uid || isEnrolledStudent(classId) || isAdmin());
+      allow list: if isVerified() && (existing().teacherUid == request.auth.uid || isAdmin());
+      allow create: if isValidId(classId) && isVerified() &&
+        isValidClassroom(incoming()) &&
+        incoming().id == classId &&
+        incoming().teacherUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(classId) && isVerified() &&
+        isValidClassroom(incoming()) &&
+        (existing().teacherUid == request.auth.uid || isAdmin()) &&
+        incoming().id == existing().id &&
+        incoming().teacherUid == existing().teacherUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'teacherName', 'schoolName', 'className', 'gradeLevel', 'subject', 'joinCode', 'autoSyncEokul', 'updatedAt'
+        ]);
+      allow delete: if isValidId(classId) && isVerified() &&
+        (existing().teacherUid == request.auth.uid || isAdmin());
+
+      match /roster/{studentId} {
+        allow get: if isValidId(classId) && isValidId(studentId) && isVerified() &&
+          (isClassTeacher(classId) || isAdmin());
+        allow list: if isVerified() && (isClassTeacher(classId) || isAdmin());
+        allow create: if isValidId(classId) && isValidId(studentId) && isVerified() &&
+          isValidRosterStudent(incoming()) &&
+          isClassTeacher(classId) &&
+          incoming().studentId == studentId &&
+          incoming().classId == classId &&
+          incoming().teacherUid == request.auth.uid &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(classId) && isValidId(studentId) && isVerified() &&
+          isValidRosterStudent(incoming()) &&
+          (isClassTeacher(classId) || isAdmin()) &&
+          incoming().studentId == existing().studentId &&
+          incoming().classId == existing().classId &&
+          incoming().teacherUid == existing().teacherUid &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'schoolNumber', 'fullName', 'attendanceStatus', 'lastQuizScore',
+            'lastWorksheetDone', 'eokulSyncStatus', 'updatedAt'
+          ]);
+        allow delete: if isValidId(classId) && isValidId(studentId) && isVerified() &&
+          (isClassTeacher(classId) || isAdmin());
+      }
+
+      match /lessons/{lessonId} {
+        allow get: if isValidId(classId) && isValidId(lessonId) && isVerified() &&
+          (isClassTeacher(classId) || isEnrolledStudent(classId) || isAdmin());
+        allow list: if isVerified() &&
+          (isClassTeacher(classId) || isEnrolledStudent(classId) || isAdmin());
+        allow create: if isValidId(classId) && isValidId(lessonId) && isVerified() &&
+          isValidLessonSession(incoming()) &&
+          isClassTeacher(classId) &&
+          incoming().classId == classId &&
+          incoming().teacherUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(classId) && isValidId(lessonId) && isVerified() &&
+          isValidLessonSession(incoming()) &&
+          (isClassTeacher(classId) || isAdmin()) &&
+          incoming().classId == existing().classId &&
+          incoming().teacherUid == existing().teacherUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            (
+              existing().status != 'completed' &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'title', 'unitName', 'gradeLevel', 'subject', 'lessonDate', 'lessonHour',
+                'status', 'eokulSynced', 'eokulSyncLabel', 'outcomes', 'worksheetTitle',
+                'worksheetTasks', 'videoTitle', 'videoSummary', 'youtubeVideoId',
+                'videoScenes', 'videoSources', 'quizTitle', 'quizQuestions',
+                'attendancePresentCount', 'attendanceAbsentCount', 'attendanceLateCount', 'updatedAt'
+              ])
+            ) ||
+            (
+              existing().status == 'completed' &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'eokulSynced', 'eokulSyncLabel', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isValidId(classId) && isValidId(lessonId) && isVerified() &&
+          (isClassTeacher(classId) || isAdmin());
+      }
+
+      match /submissions/{submissionId} {
+        allow get: if isValidId(classId) && isValidId(submissionId) && isVerified() &&
+          (isClassTeacher(classId) || existing().studentUid == request.auth.uid || isAdmin());
+        allow list: if isVerified() &&
+          (isClassTeacher(classId) || existing().studentUid == request.auth.uid || isAdmin());
+        allow create: if isValidId(classId) && isValidId(submissionId) && isVerified() &&
+          isValidSubmission(incoming()) &&
+          isEnrolledStudent(classId) &&
+          incoming().classId == classId &&
+          incoming().studentUid == request.auth.uid &&
+          incoming().eokulGradeSynced == false &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/classrooms/$(classId)/lessons/$(incoming().lessonId)) &&
+          get(/databases/$(database)/documents/classrooms/$(classId)/lessons/$(incoming().lessonId)).data.teacherUid == incoming().teacherUid;
+        allow update: if isValidId(classId) && isValidId(submissionId) && isVerified() &&
+          isValidSubmission(incoming()) &&
+          incoming().classId == existing().classId &&
+          incoming().lessonId == existing().lessonId &&
+          incoming().studentUid == existing().studentUid &&
+          incoming().teacherUid == existing().teacherUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            (
+              isClassTeacher(classId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['eokulGradeSynced', 'updatedAt'])
+            ) ||
+            (
+              existing().studentUid == request.auth.uid &&
+              isEnrolledStudent(classId) &&
+              incoming().eokulGradeSynced == existing().eokulGradeSynced &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'worksheetAnswers', 'worksheetCompleted', 'quizAnswers', 'quizScore',
+                'quizTotal', 'quizCompleted', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isValidId(classId) && isValidId(submissionId) && isVerified() &&
+          (isClassTeacher(classId) || isAdmin());
+      }
+
+      match /eokulLogs/{logId} {
+        allow get: if isValidId(classId) && isValidId(logId) && isVerified() &&
+          (isClassTeacher(classId) || isAdmin());
+        allow list: if isVerified() && (isClassTeacher(classId) || isAdmin());
+        allow create: if isValidId(classId) && isValidId(logId) && isVerified() &&
+          isValidEokulLog(incoming()) &&
+          isClassTeacher(classId) &&
+          incoming().classId == classId &&
+          incoming().teacherUid == request.auth.uid &&
+          incoming().syncedAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(classId) && isValidId(logId) && isVerified() &&
+          (isClassTeacher(classId) || isAdmin());
+      }
+    }
+
+    match /enrollments/{enrollmentId} {
+      allow get: if isValidId(enrollmentId) && isVerified() &&
+        (existing().studentUid == request.auth.uid || existing().teacherUid == request.auth.uid || isAdmin());
+      allow list: if isVerified() &&
+        (existing().studentUid == request.auth.uid || existing().teacherUid == request.auth.uid || isAdmin());
+      allow create: if isValidId(enrollmentId) && isVerified() &&
+        isValidEnrollment(incoming()) &&
+        enrollmentId == (incoming().classId + '_' + request.auth.uid) &&
+        incoming().studentUid == request.auth.uid &&
+        incoming().joinedAt == request.time &&
+        exists(/databases/$(database)/documents/classrooms/$(incoming().classId)) &&
+        get(/databases/$(database)/documents/classrooms/$(incoming().classId)).data.teacherUid == incoming().teacherUid &&
+        get(/databases/$(database)/documents/classrooms/$(incoming().classId)).data.joinCode == incoming().joinCode;
+      allow update: if false;
+      allow delete: if isValidId(enrollmentId) && isVerified() &&
+        (existing().studentUid == request.auth.uid || existing().teacherUid == request.auth.uid || isAdmin());
+    }
+  }
+}

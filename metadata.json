@@ -1,0 +1,6 @@
+{
+  "name": "Sınıf Asistanı — Akıllı Ders ve e-Okul Yönetimi",
+  "description": "Ders planı kazanımları, öğrenci yoklaması, etkinlik çalışma kağıdı, konu videosu, ders sonu değerlendirme testi ve otomatik e-Okul kayıt asistanı.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

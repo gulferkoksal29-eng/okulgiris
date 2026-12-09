@@ -1,0 +1,616 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile storing display name, preferred portal role, and optional school number.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "preferredRole": {
+          "type": "string",
+          "enum": ["teacher", "student"]
+        },
+        "schoolNumber": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 20
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "preferredRole", "createdAt", "updatedAt"]
+    },
+    "ClassCodeLookup": {
+      "title": "ClassCodeLookup",
+      "description": "Publicly resolvable class join code index without PII, used by students to resolve a classId.",
+      "type": "object",
+      "properties": {
+        "joinCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "classId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "teacherUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "className": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "gradeLevel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["joinCode", "classId", "teacherUid", "className", "subject", "gradeLevel", "createdAt"]
+    },
+    "Classroom": {
+      "title": "Classroom",
+      "description": "Master classroom record owned by a teacher, containing e-Okul auto-sync settings and join code.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "teacherUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "teacherName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "schoolName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 150
+        },
+        "className": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "gradeLevel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "joinCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "autoSyncEokul": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "teacherUid",
+        "teacherName",
+        "schoolName",
+        "className",
+        "gradeLevel",
+        "subject",
+        "joinCode",
+        "autoSyncEokul",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RosterStudent": {
+      "title": "RosterStudent",
+      "description": "Student entry in a classroom roster for e-Okul attendance and grading.",
+      "type": "object",
+      "properties": {
+        "studentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "classId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "teacherUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "schoolNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "attendanceStatus": {
+          "type": "string",
+          "enum": ["present", "absent", "late", "excused"]
+        },
+        "lastQuizScore": {
+          "type": "integer"
+        },
+        "lastWorksheetDone": {
+          "type": "boolean"
+        },
+        "eokulSyncStatus": {
+          "type": "string",
+          "enum": ["synced", "pending"]
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "studentId",
+        "classId",
+        "teacherUid",
+        "schoolNumber",
+        "fullName",
+        "attendanceStatus",
+        "lastQuizScore",
+        "lastWorksheetDone",
+        "eokulSyncStatus",
+        "updatedAt"
+      ]
+    },
+    "Enrollment": {
+      "title": "Enrollment",
+      "description": "Links an authenticated student UID to a classroom via join code.",
+      "type": "object",
+      "properties": {
+        "classId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "joinCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "studentUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "schoolNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "className": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "teacherUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "classId",
+        "joinCode",
+        "studentUid",
+        "studentName",
+        "schoolNumber",
+        "className",
+        "subject",
+        "teacherUid",
+        "joinedAt"
+      ]
+    },
+    "LessonSession": {
+      "title": "LessonSession",
+      "description": "Classroom lesson plan containing MEB learning outcomes, worksheet tasks, short video script/links, and end-of-lesson quiz.",
+      "type": "object",
+      "properties": {
+        "classId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "teacherUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "unitName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 150
+        },
+        "gradeLevel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "lessonDate": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 20
+        },
+        "lessonHour": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "completed"]
+        },
+        "eokulSynced": {
+          "type": "boolean"
+        },
+        "eokulSyncLabel": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "outcomes": {
+          "type": "array"
+        },
+        "worksheetTitle": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 180
+        },
+        "worksheetTasks": {
+          "type": "array"
+        },
+        "videoTitle": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 180
+        },
+        "videoSummary": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 600
+        },
+        "youtubeVideoId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32
+        },
+        "videoScenes": {
+          "type": "array"
+        },
+        "videoSources": {
+          "type": "array"
+        },
+        "quizTitle": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 180
+        },
+        "quizQuestions": {
+          "type": "array"
+        },
+        "attendancePresentCount": {
+          "type": "integer"
+        },
+        "attendanceAbsentCount": {
+          "type": "integer"
+        },
+        "attendanceLateCount": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "classId",
+        "teacherUid",
+        "title",
+        "unitName",
+        "gradeLevel",
+        "subject",
+        "lessonDate",
+        "lessonHour",
+        "status",
+        "eokulSynced",
+        "eokulSyncLabel",
+        "outcomes",
+        "worksheetTitle",
+        "worksheetTasks",
+        "videoTitle",
+        "videoSummary",
+        "youtubeVideoId",
+        "videoScenes",
+        "videoSources",
+        "quizTitle",
+        "quizQuestions",
+        "attendancePresentCount",
+        "attendanceAbsentCount",
+        "attendanceLateCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudentSubmission": {
+      "title": "StudentSubmission",
+      "description": "Student worksheet and evaluation quiz answers for a specific lesson.",
+      "type": "object",
+      "properties": {
+        "classId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "lessonId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "schoolNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "teacherUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "worksheetAnswers": {
+          "type": "array"
+        },
+        "worksheetCompleted": {
+          "type": "boolean"
+        },
+        "quizAnswers": {
+          "type": "array"
+        },
+        "quizScore": {
+          "type": "integer"
+        },
+        "quizTotal": {
+          "type": "integer"
+        },
+        "quizCompleted": {
+          "type": "boolean"
+        },
+        "eokulGradeSynced": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "classId",
+        "lessonId",
+        "studentUid",
+        "studentName",
+        "schoolNumber",
+        "teacherUid",
+        "worksheetAnswers",
+        "worksheetCompleted",
+        "quizAnswers",
+        "quizScore",
+        "quizTotal",
+        "quizCompleted",
+        "eokulGradeSynced",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "EokulLog": {
+      "title": "EokulLog",
+      "description": "Audit log of automated e-Okul synchronization records (attendance, curriculum notebook, worksheet, grades).",
+      "type": "object",
+      "properties": {
+        "classId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "lessonId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "teacherUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "recordType": {
+          "type": "string",
+          "enum": ["yoklama", "kazanim_defter", "etkinlik", "degerlendirme"]
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "affectedCount": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["synced", "pending"]
+        },
+        "eokulRefCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "syncedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "classId",
+        "lessonId",
+        "teacherUid",
+        "recordType",
+        "summary",
+        "affectedCount",
+        "status",
+        "eokulRefCode",
+        "syncedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profile settings owned by the authenticated user."
+    },
+    "/classCodes/{joinCode}": {
+      "schema": { "$ref": "#/entities/ClassCodeLookup" },
+      "description": "Join code index resolving to a classroom ID without exposing roster PII."
+    },
+    "/classrooms/{classId}": {
+      "schema": { "$ref": "#/entities/Classroom" },
+      "description": "Classroom root entity owned by a teacher."
+    },
+    "/classrooms/{classId}/roster/{studentId}": {
+      "schema": { "$ref": "#/entities/RosterStudent" },
+      "description": "Class roster of students managed by the teacher."
+    },
+    "/enrollments/{enrollmentId}": {
+      "schema": { "$ref": "#/entities/Enrollment" },
+      "description": "Authenticated student classroom enrollments."
+    },
+    "/classrooms/{classId}/lessons/{lessonId}": {
+      "schema": { "$ref": "#/entities/LessonSession" },
+      "description": "Lesson sessions with outcomes, worksheets, short video, and quiz."
+    },
+    "/classrooms/{classId}/submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/StudentSubmission" },
+      "description": "Student worksheet and evaluation quiz submissions."
+    },
+    "/classrooms/{classId}/eokulLogs/{logId}": {
+      "schema": { "$ref": "#/entities/EokulLog" },
+      "description": "Automated e-Okul synchronization ledger entries."
+    }
+  }
+}
